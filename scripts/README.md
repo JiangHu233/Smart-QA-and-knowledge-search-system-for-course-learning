@@ -104,3 +104,18 @@ cd backend && .venv/Scripts/python.exe -m pytest -q
 ```bash
 cd frontend && npm run type-check && npm run build
 ```
+
+## 智能问答配置（重开 ADR-09，默认关闭）
+
+课程检索页「检索」按钮旁的「智能问答」使用后端 FTS5 召回本课程资料片段 + 外部 OpenAI 兼容 LLM 生成。
+默认不启用，未配置时接口返回 `503 QA_NOT_CONFIGURED`。启用需在 `backend/.env` 增加（变量见 `.env.example`）：
+
+```env
+LLM_ENABLED=true
+LLM_API_BASE=https://api.openai.com/v1   # 任意 OpenAI 兼容服务，如 DeepSeek/通义
+LLM_API_KEY=你的key
+LLM_MODEL=gpt-4o-mini
+```
+
+注意：启用后，命中的本课程资料片段会发送到该 LLM 服务；请确认资料/数据合规后再开启。
+

@@ -2,9 +2,10 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Search } from '@element-plus/icons-vue'
+import { ChatDotRound, Search } from '@element-plus/icons-vue'
 import { searchCourse } from '@/api/search'
-import type { FileExt, SearchResultItem } from '@/types/api'
+import { askCourse } from '@/api/qa'
+import type { FileExt, QaCitation, SearchResultItem } from '@/types/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,6 +22,17 @@ const page = ref(1)
 const pageSize = ref(20)
 const degradedToOr = ref(false)
 const message = ref<string | null>(null)
+
+// 智能问答抽屉（FTS5 召回本课程资料 + 外部 LLM 生成）
+const qaVisible = ref(false)
+const qaQuestion = ref('')
+const qaAsking = ref(false)
+const qaAsked = ref(false)
+const qaAnswered = ref(false)
+const qaAnswer = ref('')
+const qaCitations = ref<QaCitation[]>([])
+const qaMessage = ref<string | null>(null)
+const qaError = ref('')
 
 const typeLabels: Record<FileExt, string> = {
   pdf: 'PDF',
@@ -66,6 +78,40 @@ function handlePageChange(nextPage: number): void {
   void runSearch(nextPage)
 }
 
+function openQa(): void {
+  if (!qaQuestion.value.trim() && keyword.value.trim()) {
+    qaQuestion.value = keyword.value.trim()
+  }
+  qaError.value = ''
+  qaVisible.value = true
+}
+
+async function runQa(): Promise<void> {
+  const question = qaQuestion.value.trim()
+  if (!question) {
+    ElMessage.warning('请输入问题')
+    return
+  }
+  if (question.length > 200) {
+    ElMessage.warning('问题不能超过 200 个字符')
+    return
+  }
+  qaAsking.value = true
+  qaError.value = ''
+  try {
+    const response = await askCourse(courseId, question)
+    qaAsked.value = true
+    qaAnswered.value = response.answered
+    qaAnswer.value = response.answer
+    qaCitations.value = response.citations
+    qaMessage.value = response.message
+  } catch (err) {
+    qaError.value = err instanceof Error ? err.message : '智能问答失败'
+  } finally {
+    qaAsking.value = false
+  }
+}
+
 function locateLabel(item: SearchResultItem): string {
   if (item.kind === 'title') return '标题命中'
   return item.page_no ? `第 ${item.page_no} 页片段` : '正文片段'
@@ -93,6 +139,7 @@ function locateLabel(item: SearchResultItem): string {
         <el-option label="Markdown" value="md" />
       </el-select>
       <el-button type="primary" :icon="Search" :loading="searching" @click="runSearch(1)">检索</el-button>
+      <el-button type="success" :icon="ChatDotRound" @click="openQa">智能问答</el-button>
     </div>
 
     <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon class="result-alert" />
@@ -136,6 +183,60 @@ function locateLabel(item: SearchResultItem): string {
         @current-change="handlePageChange"
       />
     </div>
+
+    <el-drawer v-model="qaVisible" title="智能问答（基于本课程资料）" size="480px">
+      <div class="qa-panel">
+        <p class="qa-hint">
+          输入问题，系统会从本课程资料中检索相关内容并生成带出处的回答（回答可能不完美，请以引用原文为准）。
+        </p>
+        <el-input
+          v-model="qaQuestion"
+          type="textarea"
+          :rows="3"
+          maxlength="200"
+          show-word-limit
+          placeholder="例如：什么是监督学习？"
+        />
+        <div class="qa-actions">
+          <el-button type="primary" :loading="qaAsking" @click="runQa">
+            {{ qaAsking ? '回答中…' : '提问' }}
+          </el-button>
+        </div>
+        <el-alert v-if="qaError" type="error" :title="qaError" :closable="false" show-icon class="qa-alert" />
+        <el-alert
+          v-if="qaAsked && !qaAnswered && qaMessage"
+          type="info"
+          :title="qaMessage"
+          :closable="false"
+          show-icon
+          class="qa-alert"
+        />
+        <template v-if="qaAnswered">
+          <div class="qa-answer">{{ qaAnswer }}</div>
+          <div v-if="qaCitations.length" class="qa-citations">
+            <div class="qa-citations-title">引用来源</div>
+            <el-card
+              v-for="(citation, idx) in qaCitations"
+              :key="citation.segment_id"
+              class="qa-citation"
+              shadow="never"
+            >
+              <div class="qa-citation-head">
+                <span class="qa-citation-index">[{{ idx + 1 }}]</span>
+                <el-link type="primary" @click="router.push(`/materials/${citation.material_id}`)">
+                  {{ citation.material_title }}
+                </el-link>
+                <el-tag size="small">{{ typeLabels[citation.file_ext] }}</el-tag>
+                <el-tag v-if="citation.page_no" size="small" type="info">
+                  第 {{ citation.page_no }} 页
+                </el-tag>
+              </div>
+              <p class="qa-citation-excerpt">{{ citation.excerpt }}</p>
+            </el-card>
+          </div>
+        </template>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -208,5 +309,69 @@ function locateLabel(item: SearchResultItem): string {
   display: flex;
   justify-content: center;
   margin-top: 20px;
+}
+
+.qa-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.qa-hint {
+  margin: 0;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.qa-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.qa-alert {
+  margin-top: 4px;
+}
+
+.qa-answer {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f1f5f9;
+  color: #1f2937;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.qa-citations {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qa-citations-title {
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.qa-citation-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qa-citation-index {
+  color: #475569;
+  font-weight: 600;
+}
+
+.qa-citation-excerpt {
+  margin: 8px 0 0;
+  color: #475569;
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-word;
 }
 </style>
