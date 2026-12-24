@@ -27,7 +27,7 @@ function handleLogout(): void {
         <router-link v-if="isAdmin" to="/admin/users">用户管理</router-link>
       </nav>
       <div class="account">
-        <span v-if="auth.user">{{ auth.user.username }}（{{ auth.user.role }}）</span>
+        <span v-if="auth.user">{{ auth.user.username }}（ID: {{ auth.user.id }} · {{ auth.user.role }}）</span>
         <button type="button" @click="handleLogout">退出</button>
       </div>
     </header>

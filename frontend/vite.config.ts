@@ -11,6 +11,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    host: true, // 监听 0.0.0.0，允许局域网设备通过 http://<本机IP>:5173 访问
     proxy: {
       '/api': {
         target: 'http://localhost:8000',
