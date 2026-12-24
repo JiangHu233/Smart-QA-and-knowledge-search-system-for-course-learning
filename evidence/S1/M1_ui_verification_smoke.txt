@@ -1,0 +1,28 @@
+[PASS] 健康检查 /health
+[PASS] 管理员登录
+[PASS] 注册学生默认 student — {"id":7,"username":"smoke_stu_1798080933","email":"smoke_stu_1798080933@example.com","role":"student","status":"active","created_at":"2026-12-24T02:55:35.046929"}
+[PASS] 重复用户名 409
+[PASS] 弱密码 422
+[PASS] 学生登录
+[PASS] 提交教师申请 201 — {"id":3,"user_id":7,"reason":"冒烟自测","status":"pending","reviewer_id":null,"reviewed_at":null,"created_at":"2026-12-24T02:55:35.256991"}
+[PASS] 重复提交教师申请 409
+[PASS] 管理员查看待审申请 200
+[PASS] 审核通过 200
+[PASS] 重复审核 409
+[PASS] 通过后角色变为 teacher
+[PASS] 教师建课 201（owner instructor） — {"id":3,"name":"冒烟课程","code":"SMOKE1798080933","description":"e2e","owner_id":7,"created_at":"2026-12-24T02:55:35.423883","updated_at":"2026-12-24T02:55:35.423883","my_course_role":"instructor"}
+[PASS] 同 owner 重复课程编码 409
+[PASS] 生成学生邀请码 201
+[PASS] 生成助教邀请码 201
+[PASS] 学生凭邀请码加入 — {"course_id":3,"course_name":"冒烟课程","course_role":"student","status":"active","already_member":false}
+[PASS] 重复加入幂等 already_member=True
+[PASS] 成员列表包含新学生 — {'smoke_stu_1798080933', 'smoke_stu2_1798080933'}
+[PASS] used_count 计为 1
+[PASS] 非成员查看课程 403
+[PASS] 学生查看成员列表 403
+[PASS] 学生退出课程 204
+[PASS] 退出后凭码重加 403 需重批
+[PASS] 教师重新批准恢复在课 — {"user_id":8,"username":"smoke_stu2_1798080933","course_role":"student","status":"active","joined_at":"2026-12-24T02:55:35.981976","left_at":null}
+[PASS] instructor 不可退出 409
+
+==== 冒烟自测：26/26 项通过 ====
