@@ -113,6 +113,25 @@ export interface SearchResponse {
   message: string | null
 }
 
+export interface QaCitation {
+  material_id: number
+  material_title: string
+  file_ext: FileExt
+  segment_id: number
+  page_no: number | null
+  excerpt: string
+  score: number
+  created_at: string
+}
+
+export interface QaResponse {
+  question: string
+  answer: string
+  answered: boolean
+  citations: QaCitation[]
+  message: string | null
+}
+
 export interface SearchHistoryItem {
   id: number
   course_id: number

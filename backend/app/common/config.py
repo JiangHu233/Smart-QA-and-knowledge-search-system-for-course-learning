@@ -38,6 +38,16 @@ class Settings(BaseSettings):
     search_page_size_default: int = Field(default=20, ge=1)
     search_page_size_max: int = Field(default=100, ge=1)
 
+    # 智能问答（重开 ADR-09）：OpenAI 兼容 /chat/completions，默认关闭
+    llm_enabled: bool = False
+    llm_api_base: str = "https://api.openai.com/v1"
+    llm_api_key: str = ""
+    llm_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: int = Field(default=30, ge=1)
+    llm_max_context_chunks: int = Field(default=6, ge=1)
+    llm_max_context_chars: int = Field(default=4000, ge=1)
+    llm_temperature: float = 0.2
+
     cors_origins: str = "http://localhost:5173"
 
     @property
@@ -54,6 +64,16 @@ class Settings(BaseSettings):
     @property
     def materials_dir(self) -> Path:
         return self.data_dir / "materials"
+
+    @property
+    def llm_is_configured(self) -> bool:
+        """智能问答启用且关键配置齐全；否则请求时返回明确错误（不静默降级）。"""
+        return bool(
+            self.llm_enabled
+            and self.llm_api_base.strip()
+            and self.llm_api_key.strip()
+            and self.llm_model.strip()
+        )
 
 
 @lru_cache
