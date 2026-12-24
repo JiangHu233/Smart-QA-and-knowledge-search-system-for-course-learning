@@ -1,27 +1,50 @@
-name: course-qa
+# 课程资料管理系统：单机部署（前端静态页 + 后端 API + 本地数据卷）。
+# 用法见 deploy/README.md。首次启动前必须复制 .env.example 为 .env 并填写 JWT_SECRET。
+#
+# 【ADAPT】后端对外路径、端口、环境变量名（DATABASE_URL / MATERIALS_DIR / JWT_SECRET）以
+#          backend/.env.example 与 app/common/config.py 为准；若后端本身挂在 /api 前缀下，
+#          把 nginx.conf 中 proxy_pass 末尾的 "/" 去掉即可。
 
 services:
   backend:
     build:
       context: ..
       dockerfile: deploy/backend.Dockerfile
+    image: course-materials-backend:1.0
+    restart: unless-stopped
     env_file:
       - .env
     environment:
-      DATA_DIR: /app/data
-      DATABASE_URL: sqlite:////app/data/app.db
+      DATABASE_URL: sqlite:////data/app.db
+      MATERIALS_DIR: /data/materials
+      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
+      SEED_DEMO: ${SEED_DEMO:-0}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
     volumes:
-      - ../data:/app/data
+      - app-data:/data
     expose:
       - "8000"
-    restart: unless-stopped
+    healthcheck:
+      # 镜像内没有 curl，用 Python 标准库探测 /health
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   frontend:
     build:
       context: ..
       dockerfile: deploy/frontend.Dockerfile
-    ports:
-      - "8080:80"
-    depends_on:
-      - backend
+    image: course-materials-frontend:1.0
     restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # 宿主机端口在 .env 的 APP_PORT 中配置，默认 8080
+      - "${APP_PORT:-8080}:80"
+
+volumes:
+  app-data:
+    name: course-materials-data

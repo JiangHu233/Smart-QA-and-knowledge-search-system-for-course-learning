@@ -1,39 +1,157 @@
-from __future__ import annotations
+"""模块三（M3）统计聚合的只读查询。BR-11/BR-12；API-17～API-20。
 
+约定：
+- 只读：本文件不写任何日志表；日志由 M2 的 repos/logs.py 写入。
+- 时间：start_utc <= created_at < end_utc（半开区间，无时区 UTC），由 Service 换算后传入。
+- 任何查询都必须带 course_id 过滤，防止跨课程数据泄漏。
+"""
+from datetime import datetime
+
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.orm import Session
 
-from app.common.errors import not_implemented
+from app.models.entities import Course, CourseMember, Material, MaterialAccessLog, SearchLog, User
 
 
 class StatsRepository:
-    """模块三：看板聚合与学生检索明细的只读查询（不写日志表）。
+    def __init__(self, session: Session):
+        self.session = session
 
-    所有查询必须显式限定 course_id 与 [start_utc, end_utc) 半开区间；
-    具体指标口径见 BR-11/BR-12 与《模块三_统计看板与交付实现指南》4.2。
-    """
+    # ---------- 课程 ----------
+    def course_exists(self, course_id: int) -> bool:
+        stmt = select(Course.id).where(Course.id == course_id)
+        return self.session.scalar(stmt) is not None
 
-    def __init__(self, db: Session) -> None:
-        self.db = db
+    # ---------- 资料统计（API-18） ----------
+    def material_status_counts(self, course_id: int) -> dict[str, int]:
+        stmt = (
+            select(Material.status, func.count(Material.id))
+            .where(Material.course_id == course_id)
+            .group_by(Material.status)
+        )
+        return {status: int(count) for status, count in self.session.execute(stmt)}
 
-    def material_access_counts(self, course_id: int, start_utc, end_utc):
-        """TODO(M3)：区间内 material_access_logs 按 action 统计 view/download 次数。"""
-        not_implemented("M3 StatsRepository.material_access_counts")
+    def material_file_type_counts(self, course_id: int) -> dict[str, int]:
+        stmt = (
+            select(Material.file_ext, func.count(Material.id))
+            .where(Material.course_id == course_id)
+            .group_by(Material.file_ext)
+        )
+        return {file_ext: int(count) for file_ext, count in self.session.execute(stmt)}
 
-    def aggregate_search_logs(self, course_id: int, start_utc, end_utc, top_n: int):
-        """TODO(M3)：高频词/未命中词（query_text 归一化分组）+ 按日检索次数。"""
-        not_implemented("M3 StatsRepository.aggregate_search_logs")
+    def material_total_size(self, course_id: int) -> int:
+        stmt = select(func.coalesce(func.sum(Material.size_bytes), 0)).where(Material.course_id == course_id)
+        return int(self.session.scalar(stmt))
 
-    def aggregate_activity(self, course_id: int, start_utc, end_utc):
-        """TODO(M3)：课程 active student 的检索/访问去重活跃数、检索次数、按日趋势。"""
-        not_implemented("M3 StatsRepository.aggregate_activity")
+    def recent_materials(self, course_id: int, limit: int) -> list[Material]:
+        stmt = (
+            select(Material)
+            .where(Material.course_id == course_id)
+            .order_by(Material.created_at.desc(), Material.id.desc())
+            .limit(limit)
+        )
+        return list(self.session.scalars(stmt))
 
-    def list_student_logs(
-        self,
-        course_id: int,
-        start_utc,
-        end_utc,
-        offset: int,
-        limit: int,
-    ):
-        """TODO(M3)：仅课程 active student 用户，关联 users.username，按时间倒序分页。"""
-        not_implemented("M3 StatsRepository.list_student_logs")
+    def access_action_counts(self, course_id: int, start_utc: datetime, end_utc: datetime) -> dict[str, int]:
+        stmt = (
+            select(MaterialAccessLog.action, func.count(MaterialAccessLog.id))
+            .where(
+                MaterialAccessLog.course_id == course_id,
+                MaterialAccessLog.created_at >= start_utc,
+                MaterialAccessLog.created_at < end_utc,
+            )
+            .group_by(MaterialAccessLog.action)
+        )
+        return {action: int(count) for action, count in self.session.execute(stmt)}
+
+    # ---------- 检索统计（API-19 / API-17） ----------
+    def query_stats(self, course_id: int, start_utc: datetime, end_utc: datetime) -> list[tuple[str, int, int]]:
+        """按检索词聚合，返回 (query_text, 总次数, 零结果次数)，已按 次数 DESC, 检索词 ASC 排序。
+
+        query_text 的归一化（去首尾空白、合并连续空白）由 M2 在写入时完成，这里直接分组。
+        """
+        zero = func.sum(case((SearchLog.is_zero_result == 1, 1), else_=0))
+        stmt = (
+            select(SearchLog.query_text, func.count(SearchLog.id), zero)
+            .where(
+                SearchLog.course_id == course_id,
+                SearchLog.created_at >= start_utc,
+                SearchLog.created_at < end_utc,
+            )
+            .group_by(SearchLog.query_text)
+            .order_by(func.count(SearchLog.id).desc(), SearchLog.query_text.asc())
+        )
+        return [(str(q), int(c), int(z)) for q, c, z in self.session.execute(stmt)]
+
+    def search_created_times(self, course_id: int, start_utc: datetime, end_utc: datetime) -> list[datetime]:
+        stmt = select(SearchLog.created_at).where(
+            SearchLog.course_id == course_id,
+            SearchLog.created_at >= start_utc,
+            SearchLog.created_at < end_utc,
+        )
+        return [row[0] for row in self.session.execute(stmt)]
+
+    def search_log_page(
+        self, course_id: int, start_utc: datetime, end_utc: datetime, offset: int, limit: int
+    ) -> list[tuple[SearchLog, str]]:
+        """学生检索明细：仅课程在读学生的记录，按 created_at DESC 稳定分页。"""
+        students = self._active_student_ids(course_id)
+        stmt = (
+            select(SearchLog, User.username)
+            .join(User, User.id == SearchLog.user_id)
+            .where(
+                SearchLog.course_id == course_id,
+                SearchLog.created_at >= start_utc,
+                SearchLog.created_at < end_utc,
+                SearchLog.user_id.in_(students),
+            )
+            .order_by(SearchLog.created_at.desc(), SearchLog.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+        return [(log, str(username)) for log, username in self.session.execute(stmt)]
+
+    def search_log_count(self, course_id: int, start_utc: datetime, end_utc: datetime) -> int:
+        students = self._active_student_ids(course_id)
+        stmt = (
+            select(func.count(SearchLog.id))
+            .where(
+                SearchLog.course_id == course_id,
+                SearchLog.created_at >= start_utc,
+                SearchLog.created_at < end_utc,
+                SearchLog.user_id.in_(students),
+            )
+        )
+        return int(self.session.scalar(stmt))
+
+    # ---------- 学习活跃度（API-20） ----------
+    def _active_student_ids(self, course_id: int) -> Select:
+        return select(CourseMember.user_id).where(
+            CourseMember.course_id == course_id,
+            CourseMember.course_role == "student",
+            CourseMember.status == "active",
+        )
+
+    def student_search_times(self, course_id: int, start_utc: datetime, end_utc: datetime) -> list[tuple[int, datetime]]:
+        stmt = (
+            select(SearchLog.user_id, SearchLog.created_at)
+            .where(
+                SearchLog.course_id == course_id,
+                SearchLog.created_at >= start_utc,
+                SearchLog.created_at < end_utc,
+                SearchLog.user_id.in_(self._active_student_ids(course_id)),
+            )
+        )
+        return [(int(user_id), created_at) for user_id, created_at in self.session.execute(stmt)]
+
+    def student_access_times(self, course_id: int, start_utc: datetime, end_utc: datetime) -> list[tuple[int, datetime]]:
+        stmt = (
+            select(MaterialAccessLog.user_id, MaterialAccessLog.created_at)
+            .where(
+                MaterialAccessLog.course_id == course_id,
+                MaterialAccessLog.created_at >= start_utc,
+                MaterialAccessLog.created_at < end_utc,
+                MaterialAccessLog.user_id.in_(self._active_student_ids(course_id)),
+            )
+        )
+        return [(int(user_id), created_at) for user_id, created_at in self.session.execute(stmt)]
