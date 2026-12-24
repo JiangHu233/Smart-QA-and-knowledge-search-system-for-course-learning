@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import argparse
 
-from app.common.errors import not_implemented
+from app.common.database import SessionLocal
+from app.services.parsing import ParsingService
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -13,9 +14,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    """TODO(M2)：按 --once/--max 调用 ParsingService.process_next_pending()，输出处理条数（不输出文件内容）。"""
-    _ = build_parser().parse_args()
-    not_implemented("M2 process_pending")
+    """WORKER_ENABLED=false 的测试/手动处理入口；只输出处理条数，不输出文件内容。"""
+    args = build_parser().parse_args()
+    limit = 1 if args.once else max(args.max, 0)
+
+    processed = 0
+    db = SessionLocal()
+    try:
+        service = ParsingService(db)
+        while processed < limit and service.process_next_pending():
+            processed += 1
+    finally:
+        db.close()
+    print(f"已处理 {processed} 条资料")
 
 
 if __name__ == "__main__":
