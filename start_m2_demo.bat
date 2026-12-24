@@ -33,7 +33,7 @@ if errorlevel 1 ( echo [ERROR] seed failed & pause & exit /b 1 )
 
 rem ---------- launch backend window ----------
 echo [run] starting backend at http://localhost:8000 (separate window)
-start "M2-Backend-8000" cmd /k ""%PY%" -m uvicorn app.main:app --port 8000"
+start "M2-Backend-8000" cmd /k ""%PY%" -m uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
 rem ---------- launch frontend window ----------
 cd /d "%ROOT%frontend"
