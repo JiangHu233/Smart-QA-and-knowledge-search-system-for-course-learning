@@ -84,12 +84,12 @@ const routes = [
         component: () => import('@/views/courses/MembersView.vue'),
       },
       {
-        path: 'courses/:id/dashboard',
+        path: 'courses/:courseId/dashboard',
         name: 'dashboard',
         component: () => import('@/views/stats/DashboardView.vue'),
       },
       {
-        path: 'courses/:id/search-logs',
+        path: 'courses/:courseId/search-logs',
         name: 'search-logs',
         component: () => import('@/views/stats/SearchLogsView.vue'),
       },
