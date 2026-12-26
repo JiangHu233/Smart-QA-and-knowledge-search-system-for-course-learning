@@ -114,6 +114,7 @@ function roleLabel(role: CourseRole): string {
     <table v-else class="table">
       <thead>
         <tr>
+          <th>用户ID</th>
           <th>用户名</th>
           <th>课程角色</th>
           <th>状态</th>
@@ -123,6 +124,7 @@ function roleLabel(role: CourseRole): string {
       </thead>
       <tbody>
         <tr v-for="member in members" :key="member.user_id">
+          <td>{{ member.user_id }}</td>
           <td>{{ member.username }}</td>
           <td>{{ roleLabel(member.course_role) }}</td>
           <td>
