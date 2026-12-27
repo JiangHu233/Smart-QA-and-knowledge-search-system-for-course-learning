@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { ChatDotRound, Search } from '@element-plus/icons-vue'
 import { searchCourse } from '@/api/search'
 import { fetchMyQaHistory, streamCourseQa } from '@/api/qa'
+import { renderMarkdown } from '@/utils/markdown'
 import type {
   FileExt,
   QaCitation,
@@ -291,7 +292,7 @@ function locateLabel(item: SearchResultItem): string {
                 <span class="muted">{{ new Date(item.created_at).toLocaleString() }}</span>
               </div>
               <p class="qa-history-question">{{ item.question }}</p>
-              <p v-if="item.answer" class="qa-citation-excerpt">{{ item.answer }}</p>
+              <div v-if="item.answer" class="qa-md qa-md-history" v-html="renderMarkdown(item.answer)"></div>
               <p v-else-if="item.citations.length === 0" class="qa-citation-excerpt">当前课程资料中未找到相关内容</p>
             </el-card>
           </div>
@@ -317,7 +318,11 @@ function locateLabel(item: SearchResultItem): string {
             <div v-else class="qa-row qa-row-bot">
               <div class="qa-bubble qa-bubble-bot">
                 <span v-if="msg.streaming && !msg.content" class="qa-thinking">正在检索课程资料…</span>
-                <template v-else-if="msg.content">{{ msg.content }}<span v-if="msg.streaming" class="qa-cursor">▍</span></template>
+                <template v-else-if="msg.content">
+                  <!-- LLM 输出的 Markdown；renderMarkdown 内部经 DOMPurify 消毒，v-html 安全 -->
+                  <div class="qa-md" v-html="renderMarkdown(msg.content)"></div>
+                  <span v-if="msg.streaming" class="qa-cursor">▍</span>
+                </template>
               </div>
               <el-alert
                 v-if="msg.error"
@@ -527,6 +532,84 @@ function locateLabel(item: SearchResultItem): string {
   50% {
     opacity: 0;
   }
+}
+
+/* Markdown 渲染（消毒后的 LLM 输出） */
+.qa-md :deep(p) {
+  margin: 0 0 6px;
+}
+
+.qa-md :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.qa-md :deep(ul),
+.qa-md :deep(ol) {
+  margin: 4px 0 6px;
+  padding-left: 20px;
+}
+
+.qa-md :deep(li) {
+  margin: 2px 0;
+}
+
+.qa-md :deep(h1),
+.qa-md :deep(h2),
+.qa-md :deep(h3),
+.qa-md :deep(h4) {
+  margin: 8px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.qa-md :deep(code) {
+  background: #e2e8f0;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 13px;
+}
+
+.qa-md :deep(pre) {
+  background: #e2e8f0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  overflow-x: auto;
+}
+
+.qa-md :deep(pre code) {
+  background: none;
+  padding: 0;
+}
+
+.qa-md :deep(blockquote) {
+  margin: 6px 0;
+  padding: 2px 10px;
+  border-left: 3px solid #cbd5e1;
+  color: #475569;
+}
+
+.qa-md :deep(a) {
+  color: #2563eb;
+}
+
+.qa-md :deep(table) {
+  border-collapse: collapse;
+  margin: 6px 0;
+}
+
+.qa-md :deep(th),
+.qa-md :deep(td) {
+  border: 1px solid #cbd5e1;
+  padding: 3px 8px;
+  font-size: 13px;
+}
+
+.qa-md-history {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #475569;
+  word-break: break-word;
 }
 
 .qa-alert {
