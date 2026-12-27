@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.common.deps import CourseAccess, get_db, require_course_roles
-from app.schemas.qa import QaRequest, QaResponse
-from app.services.qa import QaService
+from app.schemas.qa import QaRequest, QaResponse, QaStreamRequest
+from app.services.qa import QaService, iter_qa_sse
 
 router = APIRouter(tags=["qa"])
 
@@ -20,3 +21,26 @@ def ask_course(
 ) -> QaResponse:
     # API-22 / 重开 ADR-09：与检索权限一致（管理员非成员 403，不放开资料内容）
     return QaService(db).ask(access.user, access.course_id, payload.question)
+
+
+@router.post("/courses/{course_id}/qa/stream")
+def ask_course_stream(
+    payload: QaStreamRequest,
+    access: CourseAccess = Depends(
+        require_course_roles("instructor", "assistant", "student")
+    ),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """流式问答（ADR-10 后续项）：SSE 输出 meta(引用) → delta*(回答增量) → done。
+
+    校验/配置/召回在响应开始前完成（prepare），失败仍返回统一 JSON 错误体；
+    生成阶段的 upstream 错误以 error 帧下发后结束流。
+    """
+    plan = QaService(db).prepare(
+        access.user, access.course_id, payload.question, payload.history
+    )
+    return StreamingResponse(
+        iter_qa_sse(plan),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

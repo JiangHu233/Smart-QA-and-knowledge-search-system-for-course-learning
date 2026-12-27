@@ -12,6 +12,19 @@ class QaRequest(BaseModel):
     question: str = Field(min_length=1, max_length=200)
 
 
+class QaHistoryMessage(BaseModel):
+    """多轮问答中由前端会话携带的历史消息（不落库）。"""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class QaStreamRequest(QaRequest):
+    """流式问答请求：问题 + 可选会话历史（SSE 输出）。"""
+
+    history: list[QaHistoryMessage] = Field(default_factory=list, max_length=12)
+
+
 class QaCitation(BaseModel):
     """回答引用的课程资料片段出处（仅来自本课程 available 资料）。"""
 

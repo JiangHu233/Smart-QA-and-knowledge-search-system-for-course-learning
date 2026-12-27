@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     llm_max_context_chunks: int = Field(default=6, ge=1)
     llm_max_context_chars: int = Field(default=4000, ge=1)
     llm_temperature: float = 0.2
+    # 多轮问答：发送给 LLM 的最近历史消息条数（0 表示单轮）
+    llm_max_history_messages: int = Field(default=6, ge=0)
 
     cors_origins: str = "http://localhost:5173"
 
