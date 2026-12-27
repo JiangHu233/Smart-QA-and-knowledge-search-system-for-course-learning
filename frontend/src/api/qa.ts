@@ -1,6 +1,12 @@
 import http from './http'
 import { tokenStorage } from '@/utils/token'
-import type { QaCitation, QaHistoryMessage, QaResponse } from '@/types/api'
+import type {
+  PageResponse,
+  QaCitation,
+  QaHistoryItem,
+  QaHistoryMessage,
+  QaResponse,
+} from '@/types/api'
 
 /**
  * 课程内智能问答（RAG：后端用 FTS5 召回本课程资料片段，再调用外部 LLM 生成带出处回答）。
@@ -13,6 +19,18 @@ export function askCourse(courseId: number, question: string): Promise<QaRespons
       { question },
       { timeout: 60000 },
     )
+    .then((res) => res.data)
+}
+
+/** 本人问答历史（ADR-12）：分页倒序，仅本人可见 */
+export function fetchMyQaHistory(
+  page = 1,
+  pageSize = 10,
+): Promise<PageResponse<QaHistoryItem>> {
+  return http
+    .get<PageResponse<QaHistoryItem>>('/me/qa-history', {
+      params: { page, page_size: pageSize },
+    })
     .then((res) => res.data)
 }
 

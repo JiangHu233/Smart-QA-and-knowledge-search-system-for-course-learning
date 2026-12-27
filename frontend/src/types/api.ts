@@ -138,6 +138,18 @@ export interface QaHistoryMessage {
   content: string
 }
 
+/** 本人问答历史条目（ADR-12） */
+export interface QaHistoryItem {
+  id: number
+  course_id: number
+  question: string
+  answer: string
+  answered: boolean
+  citations: QaCitation[]
+  stream: boolean
+  created_at: string
+}
+
 export interface SearchHistoryItem {
   id: number
   course_id: number

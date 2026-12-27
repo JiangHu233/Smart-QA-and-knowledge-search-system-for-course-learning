@@ -4,8 +4,14 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ChatDotRound, Search } from '@element-plus/icons-vue'
 import { searchCourse } from '@/api/search'
-import { streamCourseQa } from '@/api/qa'
-import type { FileExt, QaCitation, QaHistoryMessage, SearchResultItem } from '@/types/api'
+import { fetchMyQaHistory, streamCourseQa } from '@/api/qa'
+import type {
+  FileExt,
+  QaCitation,
+  QaHistoryItem,
+  QaHistoryMessage,
+  SearchResultItem,
+} from '@/types/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -39,6 +45,13 @@ const qaInput = ref('')
 const qaSending = ref(false)
 const qaChat = ref<QaChatMessage[]>([])
 const chatBox = ref<HTMLElement | null>(null)
+
+// 问答历史（ADR-12）：本人最近问答，抽屉内切换查看
+const qaHistoryVisible = ref(false)
+const qaHistoryItems = ref<QaHistoryItem[]>([])
+const qaHistoryTotal = ref(0)
+const qaHistoryPage = ref(1)
+const qaHistoryLoading = ref(false)
 
 const typeLabels: Record<FileExt, string> = {
   pdf: 'PDF',
@@ -111,6 +124,25 @@ function onQaKeydown(e: KeyboardEvent): void {
     e.preventDefault()
     void sendQa()
   }
+}
+
+async function loadQaHistory(page = 1): Promise<void> {
+  qaHistoryLoading.value = true
+  try {
+    const response = await fetchMyQaHistory(page, 10)
+    qaHistoryItems.value = response.items
+    qaHistoryTotal.value = response.total
+    qaHistoryPage.value = page
+    qaHistoryVisible.value = true
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载问答历史失败')
+  } finally {
+    qaHistoryLoading.value = false
+  }
+}
+
+function handleQaHistoryPageChange(page: number): void {
+  void loadQaHistory(page)
 }
 
 async function sendQa(): Promise<void> {
@@ -245,6 +277,35 @@ function locateLabel(item: SearchResultItem): string {
 
     <el-drawer v-model="qaVisible" title="智能问答（基于本课程资料）" size="560px">
       <div class="qa-chat-wrap">
+        <div v-if="qaHistoryVisible" class="qa-history">
+          <div class="qa-history-head">
+            <span class="qa-citations-title">我的问答历史（共 {{ qaHistoryTotal }} 条）</span>
+            <el-button size="small" @click="qaHistoryVisible = false">返回对话</el-button>
+          </div>
+          <div v-loading="qaHistoryLoading" class="qa-history-list">
+            <el-empty v-if="!qaHistoryLoading && !qaHistoryItems.length" description="还没有问答记录" />
+            <el-card v-for="item in qaHistoryItems" :key="item.id" class="qa-citation" shadow="never">
+              <div class="qa-citation-head">
+                <el-tag v-if="item.answered" size="small" type="success">已回答</el-tag>
+                <el-tag v-else size="small" type="info">未命中</el-tag>
+                <span class="muted">{{ new Date(item.created_at).toLocaleString() }}</span>
+              </div>
+              <p class="qa-history-question">{{ item.question }}</p>
+              <p v-if="item.answer" class="qa-citation-excerpt">{{ item.answer }}</p>
+              <p v-else-if="item.citations.length === 0" class="qa-citation-excerpt">当前课程资料中未找到相关内容</p>
+            </el-card>
+          </div>
+          <div v-if="qaHistoryTotal > 10" class="pagination-bar qa-history-pager">
+            <el-pagination
+              layout="total, prev, pager, next"
+              :total="qaHistoryTotal"
+              :current-page="qaHistoryPage"
+              :page-size="10"
+              @current-change="handleQaHistoryPageChange"
+            />
+          </div>
+        </div>
+        <template v-else>
         <div ref="chatBox" class="qa-chat">
           <div v-if="!qaChat.length" class="qa-hint">
             输入问题，系统会从本课程资料中检索相关内容并生成带出处的回答（回答可能不完美，请以引用原文为准）。支持连续追问。
@@ -310,11 +371,13 @@ function locateLabel(item: SearchResultItem): string {
           />
           <div class="qa-input-actions">
             <el-button size="small" :disabled="qaSending" @click="clearQaChat">清空对话</el-button>
+            <el-button size="small" @click="loadQaHistory(1)">历史记录</el-button>
             <el-button type="primary" :loading="qaSending" @click="sendQa">
               {{ qaSending ? '回答中…' : '提问' }}
             </el-button>
           </div>
         </div>
+        </template>
       </div>
     </el-drawer>
   </div>
@@ -477,6 +540,40 @@ function locateLabel(item: SearchResultItem): string {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.qa-history {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.qa-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.qa-history-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.qa-history-question {
+  margin: 8px 0 0;
+  font-weight: 600;
+  color: #1f2937;
+  word-break: break-word;
+}
+
+.qa-history-pager {
+  margin-top: 0;
 }
 
 .qa-input-actions {

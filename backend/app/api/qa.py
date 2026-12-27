@@ -4,8 +4,11 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from app.common.deps import CourseAccess, get_db, require_course_roles
-from app.schemas.qa import QaRequest, QaResponse, QaStreamRequest
+from app.common.deps import CourseAccess, get_current_user, get_db, require_course_roles
+from app.common.pagination import PageParams, pagination_params
+from app.models.entities import User
+from app.schemas.common import PageResponse
+from app.schemas.qa import QaHistoryItem, QaRequest, QaResponse, QaStreamRequest
 from app.services.qa import QaService, iter_qa_sse
 
 router = APIRouter(tags=["qa"])
@@ -44,3 +47,13 @@ def ask_course_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/me/qa-history", response_model=PageResponse[QaHistoryItem])
+def my_qa_history(
+    page: PageParams = Depends(pagination_params),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PageResponse[QaHistoryItem]:
+    """本人问答历史（ADR-12）：分页倒序，仅本人可见（对齐 API-16 检索历史口径）。"""
+    return QaService(db).list_my_history(current_user, page)

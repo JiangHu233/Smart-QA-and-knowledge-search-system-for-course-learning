@@ -50,6 +50,13 @@ class Settings(BaseSettings):
     # 多轮问答：发送给 LLM 的最近历史消息条数（0 表示单轮）
     llm_max_history_messages: int = Field(default=6, ge=0)
 
+    # 问答语义召回（ADR-11）：本地 fastembed + bge-small-zh；默认关闭，模型需首次下载
+    qa_semantic_enabled: bool = False
+    qa_semantic_min_score: float = Field(default=0.30, ge=0.0, le=1.0)
+    qa_semantic_top_k: int = Field(default=12, ge=1)
+    embedding_model_name: str = "BAAI/bge-small-zh-v1.5"
+    embedding_cache_dir: str = ""  # 留空时用 <DATA_DIR>/embedding_cache
+
     cors_origins: str = "http://localhost:5173"
 
     @property
@@ -66,6 +73,12 @@ class Settings(BaseSettings):
     @property
     def materials_dir(self) -> Path:
         return self.data_dir / "materials"
+
+    @property
+    def embedder_cache_dir(self) -> Path:
+        if self.embedding_cache_dir.strip():
+            return Path(self.embedding_cache_dir.strip())
+        return self.data_dir / "embedding_cache"
 
     @property
     def llm_is_configured(self) -> bool:

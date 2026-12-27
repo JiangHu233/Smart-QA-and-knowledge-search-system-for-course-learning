@@ -45,3 +45,4 @@
   - 原 `POST /qa` 非流式接口与响应结构保持不变；`tests/test_qa.py` 新增 5 例流式用例。
   - 前端：`frontend/src/api/qa.ts::streamCourseQa`（fetch + SSE 解析，401 清令牌与 `http.ts` 一致）；`CourseSearchView.vue` 抽屉改为对话式 UI（气泡、打字机光标、逐轮引用、清空对话；输入法组合中的 Enter 不触发发送）。
   - 问答历史/审计表仍未做（历史仅在浏览器会话内）；向量/语义检索仍未做，需另立 ADR。
+- 2026-12-27（dev-yc 分支，同日后续）：上述两项已完成——见 ADR-11（语义召回：本地 fastembed + bge-small-zh + RRF 混合，默认关闭）与 ADR-12（`qa_logs` 问答历史表，修订本 ADR 决策 7 的“原文不落库”口径，仅本人可见）。

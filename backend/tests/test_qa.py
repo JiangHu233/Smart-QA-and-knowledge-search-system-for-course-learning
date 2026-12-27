@@ -37,6 +37,10 @@ def _stub_settings(**overrides):
         llm_max_context_chars=4000,
         llm_temperature=0.2,
         llm_max_history_messages=6,
+        qa_semantic_enabled=False,
+        qa_semantic_min_score=0.30,
+        qa_semantic_top_k=12,
+        embedding_model_name="test-embed",
     )
     base.update(overrides)
     return SimpleNamespace(**base)
