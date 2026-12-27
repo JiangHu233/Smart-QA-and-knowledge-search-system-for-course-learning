@@ -9,7 +9,7 @@ from app.common.config import get_settings
 from app.common.errors import AppError
 from app.common.logging import get_logger
 from app.common.time import utcnow
-from app.models.entities import Material, MaterialSegment
+from app.models.entities import Material, MaterialEmbedding, MaterialSegment
 from app.parsers import ParseError, build_body_chunks
 from app.parsers.docx import DocxParser
 from app.parsers.pdf import PdfParser
@@ -188,6 +188,7 @@ class ParsingService:
             logger.info(
                 "资料发布完成 material_id=%s segments=%s", material_id, len(body_rows) + 1
             )
+            self._embed_segments(material_id, course_id, title_segment, body_rows)
             return True
         except Exception:  # noqa: BLE001 - 发布事务失败统一回滚并置 failed
             self.db.rollback()
@@ -196,6 +197,60 @@ class ParsingService:
                 material_id, ParseError("INDEX_PUBLISH_FAILED", "索引写入失败")
             )
             return False
+
+    # ------------------------------------------------------------------
+    def _embed_segments(
+        self,
+        material_id: int,
+        course_id: int,
+        title_segment: MaterialSegment,
+        body_rows: list[MaterialSegment],
+    ) -> None:
+        """发布提交后补写片段向量（ADR-11）：嵌入失败仅告警，不影响已发布的检索。"""
+        settings = get_settings()
+        if not settings.qa_semantic_enabled:
+            return
+        try:
+            from app.search_engine.vector import (
+                embed_documents,
+                vector_to_bytes,
+            )
+
+            segments = [title_segment, *body_rows]
+            vectors = embed_documents([seg.content for seg in segments])
+            if vectors is None:
+                return
+            self.db.rollback()  # 丢弃发布事务后的残留状态，向量写入用独立短事务
+            rows = [
+                MaterialEmbedding(
+                    segment_id=seg.id,
+                    material_id=material_id,
+                    course_id=course_id,
+                    dim=len(vector),
+                    model_name=settings.embedding_model_name,
+                    embedding=vector_to_bytes(vector),
+                )
+                for seg, vector in zip(segments, vectors)
+            ]
+            self._replace_embeddings(material_id, rows)
+        except Exception:  # noqa: BLE001 - 语义增强是尽力而为，不阻断 Worker
+            self.db.rollback()
+            logger.warning("片段向量化失败 material_id=%s", material_id, exc_info=True)
+
+    def _replace_embeddings(self, material_id: int, rows: list) -> None:
+        try:
+            self.db.execute(
+                MaterialEmbedding.__table__.delete().where(
+                    MaterialEmbedding.material_id == material_id
+                )
+            )
+            if rows:
+                self.db.add_all(rows)
+            self.db.commit()
+            logger.info("片段向量写入完成 material_id=%s rows=%s", material_id, len(rows))
+        except Exception:  # noqa: BLE001
+            self.db.rollback()
+            logger.warning("片段向量写入失败 material_id=%s", material_id, exc_info=True)
 
     # ------------------------------------------------------------------
     def _mark_failed(self, material_id: int, error: ParseError) -> None:

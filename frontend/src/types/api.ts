@@ -132,6 +132,24 @@ export interface QaResponse {
   message: string | null
 }
 
+/** 多轮问答：前端会话携带的历史消息（后端不落库，按 LLM_MAX_HISTORY_MESSAGES 截断） */
+export interface QaHistoryMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+/** 本人问答历史条目（ADR-12） */
+export interface QaHistoryItem {
+  id: number
+  course_id: number
+  question: string
+  answer: string
+  answered: boolean
+  citations: QaCitation[]
+  stream: boolean
+  created_at: string
+}
+
 export interface SearchHistoryItem {
   id: number
   course_id: number

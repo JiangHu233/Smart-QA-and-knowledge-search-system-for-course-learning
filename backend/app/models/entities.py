@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -235,4 +236,47 @@ class AdminAuditLog(Base):
     target_type: Mapped[str] = mapped_column(String(64), nullable=False)
     target_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     detail_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class MaterialEmbedding(Base):
+    """资料片段向量（ADR-11）：与 material_segments 1:1，float32 归一化后以 BLOB 存储。"""
+
+    __tablename__ = "material_embeddings"
+    __table_args__ = (
+        Index("ix_embeddings_course", "course_id"),
+        Index("ix_embeddings_material", "material_id"),
+    )
+
+    segment_id: Mapped[int] = mapped_column(
+        ForeignKey("material_segments.id", ondelete="CASCADE"), primary_key=True
+    )
+    material_id: Mapped[int] = mapped_column(
+        ForeignKey("materials.id", ondelete="CASCADE"), nullable=False
+    )
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id"), nullable=False)
+    dim: Mapped[int] = mapped_column(Integer, nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
+class QaLog(Base):
+    """问答历史（ADR-12）：问题/回答原文落库，仅本人可见历史。"""
+
+    __tablename__ = "qa_logs"
+    __table_args__ = (
+        CheckConstraint("answer != '' OR answered = 0", name="ck_qa_logs_answer"),
+        Index("ix_qa_logs_user_created", "user_id", "created_at"),
+        Index("ix_qa_logs_course_created", "course_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    answered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    citations_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    stream: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)

@@ -36,3 +36,13 @@
 - 向量/语义检索（如需要可另立 ADR 选型 embedding 与向量存储）。
 - 流式输出（SSE）、问答历史/审计表。
 - 真实 LLM 端到端验证需在配置了 key 的环境执行；自动化测试使用 mock 的 LLM 调用。
+
+## 后续进展
+
+- 2026-12-27（dev-yc 分支）：实现「未做/后续」中的**流式输出（SSE）与多轮对话**（真实 DeepSeek key 环境端到端验证通过）：
+  - 新增 `POST /api/v1/courses/{course_id}/qa/stream`：请求体在 `question` 外增加 `history`（多轮消息，服务端按 `LLM_MAX_HISTORY_MESSAGES=6` 截断；历史由前端会话持有，**不落库**，维持决策 7 的不新增表口径）。
+  - SSE 帧序列：`meta`（`answered` 与引用列表）→ `delta*`（回答增量）→ `error?`（生成阶段 upstream 错误）→ `done`；校验/配置/召回在响应开始前完成，失败仍返回统一 JSON 错误体（422/503/403/401），沿用既有权限与错误码口径。
+  - 原 `POST /qa` 非流式接口与响应结构保持不变；`tests/test_qa.py` 新增 5 例流式用例。
+  - 前端：`frontend/src/api/qa.ts::streamCourseQa`（fetch + SSE 解析，401 清令牌与 `http.ts` 一致）；`CourseSearchView.vue` 抽屉改为对话式 UI（气泡、打字机光标、逐轮引用、清空对话；输入法组合中的 Enter 不触发发送）。
+  - 问答历史/审计表仍未做（历史仅在浏览器会话内）；向量/语义检索仍未做，需另立 ADR。
+- 2026-12-27（dev-yc 分支，同日后续）：上述两项已完成——见 ADR-11（语义召回：本地 fastembed + bge-small-zh + RRF 混合，默认关闭）与 ADR-12（`qa_logs` 问答历史表，修订本 ADR 决策 7 的“原文不落库”口径，仅本人可见）。

@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { ChatDotRound, Search } from '@element-plus/icons-vue'
 import { searchCourse } from '@/api/search'
-import { askCourse } from '@/api/qa'
-import type { FileExt, QaCitation, SearchResultItem } from '@/types/api'
+import { fetchMyQaHistory, streamCourseQa } from '@/api/qa'
+import { renderMarkdown } from '@/utils/markdown'
+import type {
+  FileExt,
+  QaCitation,
+  QaHistoryItem,
+  QaHistoryMessage,
+  SearchResultItem,
+} from '@/types/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -23,16 +30,29 @@ const pageSize = ref(20)
 const degradedToOr = ref(false)
 const message = ref<string | null>(null)
 
-// 智能问答抽屉（FTS5 召回本课程资料 + 外部 LLM 生成）
+// 智能问答抽屉（FTS5 召回本课程资料 + 外部 LLM 流式生成，SSE 多轮对话）
+interface QaChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+  answered?: boolean
+  message?: string | null
+  citations?: QaCitation[]
+  streaming?: boolean
+  error?: string
+}
+
 const qaVisible = ref(false)
-const qaQuestion = ref('')
-const qaAsking = ref(false)
-const qaAsked = ref(false)
-const qaAnswered = ref(false)
-const qaAnswer = ref('')
-const qaCitations = ref<QaCitation[]>([])
-const qaMessage = ref<string | null>(null)
-const qaError = ref('')
+const qaInput = ref('')
+const qaSending = ref(false)
+const qaChat = ref<QaChatMessage[]>([])
+const chatBox = ref<HTMLElement | null>(null)
+
+// 问答历史（ADR-12）：本人最近问答，抽屉内切换查看
+const qaHistoryVisible = ref(false)
+const qaHistoryItems = ref<QaHistoryItem[]>([])
+const qaHistoryTotal = ref(0)
+const qaHistoryPage = ref(1)
+const qaHistoryLoading = ref(false)
 
 const typeLabels: Record<FileExt, string> = {
   pdf: 'PDF',
@@ -79,15 +99,55 @@ function handlePageChange(nextPage: number): void {
 }
 
 function openQa(): void {
-  if (!qaQuestion.value.trim() && keyword.value.trim()) {
-    qaQuestion.value = keyword.value.trim()
+  if (!qaInput.value.trim() && keyword.value.trim()) {
+    qaInput.value = keyword.value.trim()
   }
-  qaError.value = ''
   qaVisible.value = true
+  void scrollToBottom()
 }
 
-async function runQa(): Promise<void> {
-  const question = qaQuestion.value.trim()
+async function scrollToBottom(): Promise<void> {
+  await nextTick()
+  const el = chatBox.value
+  if (el) {
+    el.scrollTop = el.scrollHeight
+  }
+}
+
+function clearQaChat(): void {
+  if (qaSending.value) return
+  qaChat.value = []
+}
+
+// 中文输入法选字确认的 Enter 不触发发送（isComposing）
+function onQaKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault()
+    void sendQa()
+  }
+}
+
+async function loadQaHistory(page = 1): Promise<void> {
+  qaHistoryLoading.value = true
+  try {
+    const response = await fetchMyQaHistory(page, 10)
+    qaHistoryItems.value = response.items
+    qaHistoryTotal.value = response.total
+    qaHistoryPage.value = page
+    qaHistoryVisible.value = true
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '加载问答历史失败')
+  } finally {
+    qaHistoryLoading.value = false
+  }
+}
+
+function handleQaHistoryPageChange(page: number): void {
+  void loadQaHistory(page)
+}
+
+async function sendQa(): Promise<void> {
+  const question = qaInput.value.trim()
   if (!question) {
     ElMessage.warning('请输入问题')
     return
@@ -96,19 +156,51 @@ async function runQa(): Promise<void> {
     ElMessage.warning('问题不能超过 200 个字符')
     return
   }
-  qaAsking.value = true
-  qaError.value = ''
+  if (qaSending.value) return
+
+  qaSending.value = true
+  qaChat.value.push({ role: 'user', content: question })
+  const reply: QaChatMessage = {
+    role: 'assistant',
+    content: '',
+    answered: false,
+    streaming: true,
+  }
+  qaChat.value.push(reply)
+  qaInput.value = ''
+  void scrollToBottom()
+
+  // 历史为本次提问之前的完整轮次（不含刚压入的用户消息与占位回复），最多带 8 条
+  const history: QaHistoryMessage[] = qaChat.value
+    .slice(0, -2)
+    .filter((m) => m.content.trim() && !m.error)
+    .map((m) => ({ role: m.role, content: m.content }))
+    .slice(-8)
+
   try {
-    const response = await askCourse(courseId, question)
-    qaAsked.value = true
-    qaAnswered.value = response.answered
-    qaAnswer.value = response.answer
-    qaCitations.value = response.citations
-    qaMessage.value = response.message
-  } catch (err) {
-    qaError.value = err instanceof Error ? err.message : '智能问答失败'
+    await streamCourseQa(courseId, question, history, {
+      onMeta(meta) {
+        reply.answered = meta.answered
+        reply.citations = meta.citations
+        reply.message = meta.message
+        void scrollToBottom()
+      },
+      onDelta(content) {
+        reply.content += content
+        void scrollToBottom()
+      },
+      onError(code, msg) {
+        reply.error = msg || '智能问答失败'
+      },
+      onDone() {
+        reply.streaming = false
+        void scrollToBottom()
+      },
+    })
   } finally {
-    qaAsking.value = false
+    reply.streaming = false
+    qaSending.value = false
+    void scrollToBottom()
   }
 }
 
@@ -184,56 +276,112 @@ function locateLabel(item: SearchResultItem): string {
       />
     </div>
 
-    <el-drawer v-model="qaVisible" title="智能问答（基于本课程资料）" size="480px">
-      <div class="qa-panel">
-        <p class="qa-hint">
-          输入问题，系统会从本课程资料中检索相关内容并生成带出处的回答（回答可能不完美，请以引用原文为准）。
-        </p>
-        <el-input
-          v-model="qaQuestion"
-          type="textarea"
-          :rows="3"
-          maxlength="200"
-          show-word-limit
-          placeholder="例如：什么是监督学习？"
-        />
-        <div class="qa-actions">
-          <el-button type="primary" :loading="qaAsking" @click="runQa">
-            {{ qaAsking ? '回答中…' : '提问' }}
-          </el-button>
-        </div>
-        <el-alert v-if="qaError" type="error" :title="qaError" :closable="false" show-icon class="qa-alert" />
-        <el-alert
-          v-if="qaAsked && !qaAnswered && qaMessage"
-          type="info"
-          :title="qaMessage"
-          :closable="false"
-          show-icon
-          class="qa-alert"
-        />
-        <template v-if="qaAnswered">
-          <div class="qa-answer">{{ qaAnswer }}</div>
-          <div v-if="qaCitations.length" class="qa-citations">
-            <div class="qa-citations-title">引用来源</div>
-            <el-card
-              v-for="(citation, idx) in qaCitations"
-              :key="citation.segment_id"
-              class="qa-citation"
-              shadow="never"
-            >
+    <el-drawer v-model="qaVisible" title="智能问答（基于本课程资料）" size="560px">
+      <div class="qa-chat-wrap">
+        <div v-if="qaHistoryVisible" class="qa-history">
+          <div class="qa-history-head">
+            <span class="qa-citations-title">我的问答历史（共 {{ qaHistoryTotal }} 条）</span>
+            <el-button size="small" @click="qaHistoryVisible = false">返回对话</el-button>
+          </div>
+          <div v-loading="qaHistoryLoading" class="qa-history-list">
+            <el-empty v-if="!qaHistoryLoading && !qaHistoryItems.length" description="还没有问答记录" />
+            <el-card v-for="item in qaHistoryItems" :key="item.id" class="qa-citation" shadow="never">
               <div class="qa-citation-head">
-                <span class="qa-citation-index">[{{ idx + 1 }}]</span>
-                <el-link type="primary" @click="router.push(`/materials/${citation.material_id}`)">
-                  {{ citation.material_title }}
-                </el-link>
-                <el-tag size="small">{{ typeLabels[citation.file_ext] }}</el-tag>
-                <el-tag v-if="citation.page_no" size="small" type="info">
-                  第 {{ citation.page_no }} 页
-                </el-tag>
+                <el-tag v-if="item.answered" size="small" type="success">已回答</el-tag>
+                <el-tag v-else size="small" type="info">未命中</el-tag>
+                <span class="muted">{{ new Date(item.created_at).toLocaleString() }}</span>
               </div>
-              <p class="qa-citation-excerpt">{{ citation.excerpt }}</p>
+              <p class="qa-history-question">{{ item.question }}</p>
+              <div v-if="item.answer" class="qa-md qa-md-history" v-html="renderMarkdown(item.answer)"></div>
+              <p v-else-if="item.citations.length === 0" class="qa-citation-excerpt">当前课程资料中未找到相关内容</p>
             </el-card>
           </div>
+          <div v-if="qaHistoryTotal > 10" class="pagination-bar qa-history-pager">
+            <el-pagination
+              layout="total, prev, pager, next"
+              :total="qaHistoryTotal"
+              :current-page="qaHistoryPage"
+              :page-size="10"
+              @current-change="handleQaHistoryPageChange"
+            />
+          </div>
+        </div>
+        <template v-else>
+        <div ref="chatBox" class="qa-chat">
+          <div v-if="!qaChat.length" class="qa-hint">
+            输入问题，系统会从本课程资料中检索相关内容并生成带出处的回答（回答可能不完美，请以引用原文为准）。支持连续追问。
+          </div>
+          <template v-for="(msg, idx) in qaChat" :key="idx">
+            <div v-if="msg.role === 'user'" class="qa-row qa-row-user">
+              <div class="qa-bubble qa-bubble-user">{{ msg.content }}</div>
+            </div>
+            <div v-else class="qa-row qa-row-bot">
+              <div class="qa-bubble qa-bubble-bot">
+                <span v-if="msg.streaming && !msg.content" class="qa-thinking">正在检索课程资料…</span>
+                <template v-else-if="msg.content">
+                  <!-- LLM 输出的 Markdown；renderMarkdown 内部经 DOMPurify 消毒，v-html 安全 -->
+                  <div class="qa-md" v-html="renderMarkdown(msg.content)"></div>
+                  <span v-if="msg.streaming" class="qa-cursor">▍</span>
+                </template>
+              </div>
+              <el-alert
+                v-if="msg.error"
+                type="error"
+                :title="msg.error"
+                :closable="false"
+                show-icon
+                class="qa-alert"
+              />
+              <el-alert
+                v-else-if="!msg.streaming && !msg.answered && msg.message"
+                type="info"
+                :title="msg.message"
+                :closable="false"
+                show-icon
+                class="qa-alert"
+              />
+              <div v-if="msg.citations?.length && !msg.streaming" class="qa-citations">
+                <div class="qa-citations-title">引用来源</div>
+                <el-card
+                  v-for="(citation, cIdx) in msg.citations"
+                  :key="citation.segment_id"
+                  class="qa-citation"
+                  shadow="never"
+                >
+                  <div class="qa-citation-head">
+                    <span class="qa-citation-index">[{{ cIdx + 1 }}]</span>
+                    <el-link type="primary" @click="router.push(`/materials/${citation.material_id}`)">
+                      {{ citation.material_title }}
+                    </el-link>
+                    <el-tag size="small">{{ typeLabels[citation.file_ext] }}</el-tag>
+                    <el-tag v-if="citation.page_no" size="small" type="info">
+                      第 {{ citation.page_no }} 页
+                    </el-tag>
+                  </div>
+                  <p class="qa-citation-excerpt">{{ citation.excerpt }}</p>
+                </el-card>
+              </div>
+            </div>
+          </template>
+        </div>
+        <div class="qa-input-bar">
+          <el-input
+            v-model="qaInput"
+            type="textarea"
+            :rows="2"
+            maxlength="200"
+            show-word-limit
+            placeholder="例如：什么是监督学习？（Enter 发送，Shift+Enter 换行）"
+            @keydown="onQaKeydown"
+          />
+          <div class="qa-input-actions">
+            <el-button size="small" :disabled="qaSending" @click="clearQaChat">清空对话</el-button>
+            <el-button size="small" @click="loadQaHistory(1)">历史记录</el-button>
+            <el-button type="primary" :loading="qaSending" @click="sendQa">
+              {{ qaSending ? '回答中…' : '提问' }}
+            </el-button>
+          </div>
+        </div>
         </template>
       </div>
     </el-drawer>
@@ -311,10 +459,20 @@ function locateLabel(item: SearchResultItem): string {
   margin-top: 20px;
 }
 
-.qa-panel {
+.qa-chat-wrap {
   display: flex;
   flex-direction: column;
+  height: 100%;
   gap: 12px;
+}
+
+.qa-chat {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
 }
 
 .qa-hint {
@@ -322,31 +480,196 @@ function locateLabel(item: SearchResultItem): string {
   color: #64748b;
   font-size: 13px;
   line-height: 1.6;
+  background: #f8fafc;
+  border-radius: 8px;
+  padding: 10px 12px;
 }
 
-.qa-actions {
+.qa-row {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+}
+
+.qa-row-user {
+  align-items: flex-end;
+}
+
+.qa-row-bot {
+  align-items: flex-start;
+}
+
+.qa-bubble {
+  max-width: 88%;
+  padding: 10px 14px;
+  border-radius: 10px;
+  line-height: 1.8;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.qa-bubble-user {
+  background: #409eff;
+  color: #fff;
+  border-bottom-right-radius: 2px;
+}
+
+.qa-bubble-bot {
+  background: #f1f5f9;
+  color: #1f2937;
+  border-bottom-left-radius: 2px;
+}
+
+.qa-thinking {
+  color: #94a3b8;
+}
+
+.qa-cursor {
+  display: inline-block;
+  animation: qa-blink 1s step-start infinite;
+}
+
+@keyframes qa-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Markdown 渲染（消毒后的 LLM 输出） */
+.qa-md :deep(p) {
+  margin: 0 0 6px;
+}
+
+.qa-md :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.qa-md :deep(ul),
+.qa-md :deep(ol) {
+  margin: 4px 0 6px;
+  padding-left: 20px;
+}
+
+.qa-md :deep(li) {
+  margin: 2px 0;
+}
+
+.qa-md :deep(h1),
+.qa-md :deep(h2),
+.qa-md :deep(h3),
+.qa-md :deep(h4) {
+  margin: 8px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.qa-md :deep(code) {
+  background: #e2e8f0;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-size: 13px;
+}
+
+.qa-md :deep(pre) {
+  background: #e2e8f0;
+  border-radius: 6px;
+  padding: 8px 10px;
+  overflow-x: auto;
+}
+
+.qa-md :deep(pre code) {
+  background: none;
+  padding: 0;
+}
+
+.qa-md :deep(blockquote) {
+  margin: 6px 0;
+  padding: 2px 10px;
+  border-left: 3px solid #cbd5e1;
+  color: #475569;
+}
+
+.qa-md :deep(a) {
+  color: #2563eb;
+}
+
+.qa-md :deep(table) {
+  border-collapse: collapse;
+  margin: 6px 0;
+}
+
+.qa-md :deep(th),
+.qa-md :deep(td) {
+  border: 1px solid #cbd5e1;
+  padding: 3px 8px;
+  font-size: 13px;
+}
+
+.qa-md-history {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #475569;
+  word-break: break-word;
 }
 
 .qa-alert {
-  margin-top: 4px;
+  margin-top: 6px;
+  width: 100%;
 }
 
-.qa-answer {
-  padding: 12px 14px;
-  border-radius: 8px;
-  background: #f1f5f9;
+.qa-input-bar {
+  border-top: 1px solid #e2e8f0;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qa-history {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.qa-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.qa-history-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.qa-history-question {
+  margin: 8px 0 0;
+  font-weight: 600;
   color: #1f2937;
-  line-height: 1.8;
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.qa-history-pager {
+  margin-top: 0;
+}
+
+.qa-input-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .qa-citations {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
 }
 
 .qa-citations-title {

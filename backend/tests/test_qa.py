@@ -1,8 +1,10 @@
 """课程内智能问答（重开 ADR-09）：权限、未配置、正常问答与引用、无命中不调 LLM、
-问题校验、上游失败、课程隔离与不写检索日志。"""
+问题校验、上游失败、课程隔离与不写检索日志；SSE 流式接口（meta/delta/done/error）
+与多轮历史截断。"""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +36,11 @@ def _stub_settings(**overrides):
         llm_max_context_chunks=6,
         llm_max_context_chars=4000,
         llm_temperature=0.2,
+        llm_max_history_messages=6,
+        qa_semantic_enabled=False,
+        qa_semantic_min_score=0.30,
+        qa_semantic_top_k=12,
+        embedding_model_name="test-embed",
     )
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -242,3 +249,162 @@ def test_qa_upstream_error_returns_502(ctx, monkeypatch):
     response = _ask(env, ctx_, "机器学习")
     assert response.status_code == 502
     assert response.json()["code"] == "QA_UPSTREAM_ERROR"
+
+
+# ----------------------------------------------------------------------
+# SSE 流式接口（ADR-10 后续项：流式输出 + 多轮对话）
+
+
+def _stream(env, ctx, question, history=None, user=None):
+    headers = env.auth(user or ctx.student)
+    return env.client.post(
+        f"{API}/courses/{ctx.course.id}/qa/stream",
+        json={"question": question, "history": history or []},
+        headers=headers,
+    )
+
+
+def _parse_sse(text):
+    events = []
+    for frame in text.split("\n\n"):
+        if not frame.strip():
+            continue
+        event, data = "message", None
+        for line in frame.split("\n"):
+            if line.startswith("event:"):
+                event = line[len("event:") :].strip()
+            elif line.startswith("data:"):
+                data = json.loads(line[len("data:") :].strip())
+        events.append((event, data))
+    return events
+
+
+def test_qa_stream_answers_with_deltas_and_citations(ctx, monkeypatch):
+    env, ctx_ = ctx.env, ctx
+    qa_mod = _use_settings(monkeypatch)
+
+    def fake_llm_stream(messages, settings):
+        assert settings.llm_api_key == SECRET_KEY
+        yield "监督学习"
+        yield "使用标注数据"
+        yield "训练模型。[1]"
+
+    monkeypatch.setattr(qa_mod, "_call_llm_stream", fake_llm_stream)
+
+    response = _stream(env, ctx_, "机器学习")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = _parse_sse(response.text)
+    assert events[0][0] == "meta"
+    meta = events[0][1]
+    assert meta["answered"] is True
+    assert len(meta["citations"]) >= 1
+    assert meta["citations"][0]["material_id"] in ctx_.ids.values()
+
+    deltas = [data for event, data in events if event == "delta"]
+    assert "".join(d["content"] for d in deltas) == "监督学习使用标注数据训练模型。[1]"
+    assert events[-1][0] == "done"
+    assert SECRET_KEY not in response.text
+
+
+def test_qa_stream_sends_trimmed_history_to_llm(ctx, monkeypatch):
+    env, ctx_ = ctx.env, ctx
+    qa_mod = _use_settings(monkeypatch, llm_max_history_messages=2)
+    captured: dict = {}
+
+    def fake_llm_stream(messages, settings):
+        captured["messages"] = messages
+        yield "答案"
+
+    monkeypatch.setattr(qa_mod, "_call_llm_stream", fake_llm_stream)
+
+    history = []
+    for i in range(1, 4):
+        history.append({"role": "user", "content": f"第{i}轮问题"})
+        history.append({"role": "assistant", "content": f"第{i}轮回答"})
+    response = _stream(env, ctx_, "机器学习", history=history)
+    assert response.status_code == 200, response.text
+
+    messages = captured["messages"]
+    # system + 最近 2 条历史 + 当前问题
+    assert len(messages) == 4
+    assert messages[0]["role"] == "system"
+    assert messages[1] == {"role": "user", "content": "第3轮问题"}
+    assert messages[2] == {"role": "assistant", "content": "第3轮回答"}
+    assert messages[-1]["role"] == "user"
+    assert "机器学习" in messages[-1]["content"]
+    assert "[1]" in messages[-1]["content"]
+
+
+def test_qa_stream_no_hit_meta_only(ctx, monkeypatch):
+    env, ctx_ = ctx.env, ctx
+    qa_mod = _use_settings(monkeypatch)
+    called = {"n": 0}
+
+    def fake_llm_stream(messages, settings):
+        called["n"] += 1
+        yield "不应被调用"
+
+    monkeypatch.setattr(qa_mod, "_call_llm_stream", fake_llm_stream)
+
+    response = _stream(env, ctx_, "量子纠缠奇特现象")
+    assert response.status_code == 200, response.text
+    events = _parse_sse(response.text)
+    assert [e for e, _ in events] == ["meta", "done"]
+    assert events[0][1]["answered"] is False
+    assert events[0][1]["citations"] == []
+    assert events[0][1]["message"]
+    assert called["n"] == 0
+
+
+def test_qa_stream_upstream_error_emits_error_frame(ctx, monkeypatch):
+    env, ctx_ = ctx.env, ctx
+    qa_mod = _use_settings(monkeypatch)
+
+    def boom(messages, settings):
+        raise AppError("QA_UPSTREAM_TIMEOUT", "智能问答服务响应超时，请稍后重试", 504)
+        yield "不可达"
+
+    monkeypatch.setattr(qa_mod, "_call_llm_stream", boom)
+
+    response = _stream(env, ctx_, "机器学习")
+    assert response.status_code == 200, response.text
+    events = _parse_sse(response.text)
+    kinds = [e for e, _ in events]
+    assert kinds[0] == "meta"
+    assert "error" in kinds
+    error = next(data for e, data in events if e == "error")
+    assert error["code"] == "QA_UPSTREAM_TIMEOUT"
+    assert kinds[-1] == "done"
+
+
+def test_qa_stream_pre_stream_errors_stay_json(ctx, monkeypatch):
+    env, ctx_ = ctx.env, ctx
+    _use_settings(monkeypatch)
+
+    # 未配置 → 503 JSON（响应未开始，仍走统一错误体）
+    _use_settings(monkeypatch, llm_is_configured=False, llm_enabled=False, llm_api_key="")
+    response = _stream(env, ctx_, "机器学习")
+    assert response.status_code == 503
+    assert response.json()["code"] == "QA_NOT_CONFIGURED"
+
+    qa_mod = _use_settings(monkeypatch)
+    monkeypatch.setattr(qa_mod, "_call_llm_stream", lambda m, s: iter(["答案"]))
+
+    # 历史 role 非法 / 超条数 / 空问题 → 422
+    bad_role = _stream(env, ctx_, "机器学习", history=[{"role": "system", "content": "x"}])
+    assert bad_role.status_code == 422
+    too_many = _stream(
+        env, ctx_, "机器学习", history=[{"role": "user", "content": "x"}] * 13
+    )
+    assert too_many.status_code == 422
+    empty = _stream(env, ctx_, "")
+    assert empty.status_code == 422
+
+    # 权限：非成员 403、未登录 401
+    assert _stream(env, ctx_, "机器学习", user=ctx_.outsider).status_code == 403
+    no_auth = env.client.post(
+        f"{API}/courses/{ctx_.course.id}/qa/stream", json={"question": "机器学习"}
+    )
+    assert no_auth.status_code == 401
